@@ -36,6 +36,7 @@ type health struct {
 		Auth    bool     `json:"auth_blocked"`
 		Budgets []string `json:"budget_guards"`
 	} `json:"proxy"`
+	KuaidailiRouteIP *string `json:"kuaidaili_route_ip"`
 }
 type progress struct {
 	Since   time.Time `json:"since"`
@@ -48,15 +49,18 @@ type incident struct {
 	Summary     string    `json:"summary"`
 }
 type state struct {
-	Version          int                 `json:"schema_version"`
-	Incidents        map[string]incident `json:"incidents"`
-	Progress         map[string]progress `json:"progress"`
-	UnavailableSince *time.Time          `json:"unavailable_since"`
-	TestAttempted    bool                `json:"test_attempted"`
-	TestAccepted     bool                `json:"test_accepted"`
-	LastCheck        time.Time           `json:"last_check_at"`
-	ProbeOK          bool                `json:"probe_ok"`
-	LastSend         string              `json:"last_send_outcome"`
+	Version           int                 `json:"schema_version"`
+	Incidents         map[string]incident `json:"incidents"`
+	Progress          map[string]progress `json:"progress"`
+	UnavailableSince  *time.Time          `json:"unavailable_since"`
+	TestAttempted     bool                `json:"test_attempted"`
+	TestAccepted      bool                `json:"test_accepted"`
+	LastCheck         time.Time           `json:"last_check_at"`
+	ProbeOK           bool                `json:"probe_ok"`
+	LastSend          string              `json:"last_send_outcome"`
+	KuaidailiRouteIP  string              `json:"kuaidaili_route_ip"`
+	PendingRouteIP    string              `json:"pending_kuaidaili_route_ip"`
+	PendingRouteSince time.Time           `json:"pending_kuaidaili_route_since"`
 }
 type notice struct {
 	Title string
@@ -68,7 +72,7 @@ const notificationRepeat = 6 * time.Hour
 
 func notifiable(key string) bool {
 	switch key {
-	case "proxy_auth", "budget_hourly", "budget_daily", "budget_no_success", "monitor_unavailable", "crawler_stalled":
+	case "proxy_auth", "budget_hourly", "budget_daily", "budget_no_success", "monitor_unavailable", "crawler_stalled", "kuaidaili_route_ip_changed":
 		return true
 	default:
 		return false
@@ -100,6 +104,25 @@ func evaluate(s *state, h *health, probeOK bool, now time.Time) map[string]strin
 	s.UnavailableSince = nil
 	if h.Proxy.Enabled && h.Proxy.Auth {
 		active["proxy_auth"] = "付费代理认证熔断：请检查快代理白名单、出口 IP 和认证配置；确认修复后再解除熔断。"
+	}
+	if h.KuaidailiRouteIP != nil && *h.KuaidailiRouteIP != "" {
+		current := *h.KuaidailiRouteIP
+		if s.KuaidailiRouteIP == "" {
+			s.KuaidailiRouteIP = current
+			s.PendingRouteIP = ""
+			s.PendingRouteSince = time.Time{}
+		} else if current == s.KuaidailiRouteIP {
+			s.PendingRouteIP = ""
+			s.PendingRouteSince = time.Time{}
+		} else {
+			if s.PendingRouteIP != current {
+				s.PendingRouteIP = current
+				s.PendingRouteSince = now
+			}
+			active["kuaidaili_route_ip_changed"] = fmt.Sprintf(
+				"快代理相关出口 IP 发生变化：%s → %s；请检查快代理白名单。",
+				s.KuaidailiRouteIP, current)
+		}
 	}
 	labels := map[string]string{"hourly": "每小时", "daily": "每日", "no_success": "连续无成功请求"}
 	for _, budget := range h.Proxy.Budgets {
@@ -268,7 +291,7 @@ func fetch(c *http.Client, endpoint, credential string, now time.Time) (*health,
 	if json.Unmarshal(b, &fields) != nil {
 		return nil, errors.New("probe_json_invalid")
 	}
-	for _, field := range []string{"schema_version", "generated_at", "probe_errors", "poll_interval_seconds", "last_cycle_at", "sources", "proxy"} {
+	for _, field := range []string{"schema_version", "generated_at", "probe_errors", "poll_interval_seconds", "last_cycle_at", "sources", "proxy", "kuaidaili_route_ip"} {
 		if _, exists := fields[field]; !exists {
 			return nil, errors.New("probe_missing_" + field)
 		}
@@ -490,6 +513,12 @@ func run() error {
 						v.Accepted = true
 						s.Incidents[key] = v
 					}
+				}
+				if h != nil && h.KuaidailiRouteIP != nil &&
+					active["kuaidaili_route_ip_changed"] != "" {
+					s.KuaidailiRouteIP = *h.KuaidailiRouteIP
+					s.PendingRouteIP = ""
+					s.PendingRouteSince = time.Time{}
 				}
 			}
 			if err = save(*statePath, s); err != nil {

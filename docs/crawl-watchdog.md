@@ -7,7 +7,8 @@ It does not acquire proxies, crawl sources, restart containers or reset holds.
 No listener or new network exposure is required.
 
 The health API returns fixed source names, timestamps, backlog counts, proxy
-hold/budget flags and fixed diagnostic categories only. It never returns URLs,
+hold/budget flags, and the domestic-route egress IP used for Kuaidaili-related
+traffic. It never returns URLs,
 headers, credentials, exception messages or raw provider responses. SQLite
 connections are read-only with bounded query execution. The existing deployment's
 Cloudflare Access policy must also protect this new `/api/` path.
@@ -25,6 +26,9 @@ Cloudflare Access policy must also protect this new `/api/` path.
   recovery. A small backlog or one failing source is not a whole-service outage.
 - Detect when neither crawl cycles nor successful responses have progressed for
   at least `max(15 minutes, 2 * poll interval + 5 minutes)`.
+- Track the domestic-route egress IP separately from the leased crawl proxy.
+  The first observed IP establishes the baseline; a changed IP is confirmed
+  for fifteen minutes before notifying and is never auto-added to a whitelist.
 - A failed, stale, malformed or incomplete health observation is a monitoring
   failure, not a healthy/empty result. Detect after three continuous minutes.
   Previously known incidents cannot recover during unknown health.

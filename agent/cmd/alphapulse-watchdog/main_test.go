@@ -97,6 +97,32 @@ func TestGuardConfirmationAndSixHourlyRepeat(t *testing.T) {
 	}
 }
 
+func TestKuaidailiRouteIPChangeNotifiesSeparately(t *testing.T) {
+	s := freshState()
+	oldIP := "112.64.91.78"
+	newIP := "112.64.91.79"
+	h := healthy()
+	h.KuaidailiRouteIP = &oldIP
+	if len(evaluate(&s, h, true, epoch)) != 0 || s.KuaidailiRouteIP != oldIP {
+		t.Fatal("initial route IP baseline missing")
+	}
+	h.KuaidailiRouteIP = &newIP
+	active := evaluate(&s, h, true, epoch.Add(1*time.Minute))
+	if !strings.Contains(active["kuaidaili_route_ip_changed"], oldIP+" → "+newIP) {
+		t.Fatal("route IP change missing")
+	}
+	if prepare(&s, active, epoch.Add(1*time.Minute)) != nil {
+		t.Fatal("route IP change alerted immediately")
+	}
+	if prepare(&s, active, epoch.Add(15*time.Minute-time.Nanosecond)) != nil {
+		t.Fatal("route IP change alerted early")
+	}
+	n := prepare(&s, active, epoch.Add(16*time.Minute))
+	if n == nil || !strings.Contains(n.Body, oldIP+" → "+newIP) {
+		t.Fatal("route IP change notification missing")
+	}
+}
+
 func TestUnreadableDoesNotRecoverKnownFault(t *testing.T) {
 	s := freshState()
 	h := healthy()
@@ -184,7 +210,7 @@ func TestStatePersistsAttemptAndRejectsCorruption(t *testing.T) {
 }
 
 func TestBriefIncidentsStaySilent(t *testing.T) {
-	for _, key := range []string{"proxy_auth", "budget_hourly", "budget_daily", "budget_no_success", "monitor_unavailable", "crawler_stalled"} {
+	for _, key := range []string{"proxy_auth", "budget_hourly", "budget_daily", "budget_no_success", "monitor_unavailable", "crawler_stalled", "kuaidaili_route_ip_changed"} {
 		t.Run(key, func(t *testing.T) {
 			s := freshState()
 			active := map[string]string{key: "test"}

@@ -4,11 +4,37 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+import re
 import sqlite3
 import time
 from typing import Iterator
+from urllib import request
 
 from alphapulse.runtime.config import Settings
+
+
+_ROUTE_IP_CACHE: tuple[float, str | None] = (0.0, None)
+_IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+
+
+def _kuaidaili_route_ip() -> str | None:
+    """Read the domestic-route egress without inheriting process proxies."""
+    global _ROUTE_IP_CACHE
+    cached_at, cached_ip = _ROUTE_IP_CACHE
+    if time.monotonic() - cached_at < 300:
+        return cached_ip
+    value: str | None = None
+    try:
+        opener = request.build_opener(request.ProxyHandler({}))
+        with opener.open("https://myip.ipip.net", timeout=5) as response:
+            body = response.read(512).decode("utf-8", errors="replace")
+        match = _IPV4.search(body)
+        if match:
+            value = match.group(0)
+    except Exception:
+        value = None
+    _ROUTE_IP_CACHE = (time.monotonic(), value)
+    return value
 
 
 @contextmanager
@@ -122,4 +148,5 @@ def crawl_health(
     return {"schema_version": 1, "generated_at": now.isoformat(), "probe_errors": errors,
             "poll_interval_seconds": settings.crawl.poll_interval_seconds,
             "last_cycle_at": last_cycle_at.isoformat() if last_cycle_at else None,
-            "sources": list(sources.values()), "proxy": proxy}
+            "sources": list(sources.values()), "proxy": proxy,
+            "kuaidaili_route_ip": _kuaidaili_route_ip()}

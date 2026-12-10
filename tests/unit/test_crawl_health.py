@@ -14,6 +14,8 @@ NOW = datetime(2026, 11, 6, 10, tzinfo=UTC)
 
 
 def setup(tmp_path):
+    import alphapulse.web.crawl_health as health_module
+    health_module._ROUTE_IP_CACHE = (0.0, "112.64.91.78")
     s = Settings()
     s.crawl.state_path = tmp_path / "state.db"
     s.crawl.raw_store.root_path = tmp_path / "raw"
@@ -118,3 +120,9 @@ def test_api_is_no_store_and_reader_failure_is_sanitized(tmp_path):
     assert response.headers["cache-control"] == "no-store"
     assert "cycle_store_unavailable" in response.json()["probe_errors"]
     assert "fake-private-error" not in response.text
+
+
+def test_reports_kuaidaili_route_ip_without_proxy(tmp_path):
+    s, _ = setup(tmp_path)
+    d = crawl_health(s, now=NOW)
+    assert d["kuaidaili_route_ip"] == "112.64.91.78"
