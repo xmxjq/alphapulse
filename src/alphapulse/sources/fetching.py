@@ -317,6 +317,10 @@ class KuaidailiProxyPool:
         available = self._available(now, source)
         if not self.settings.adaptive_batching or experiment:
             if len(available) <= self.settings.low_watermark:
+                if available and not experiment and self.metrics.needs_paid_validation(
+                    self.provider_name, self.settings.max_extracted_without_success
+                ):
+                    return
                 self._refresh(source)
             return
 
@@ -454,9 +458,18 @@ class KuaidailiProxyPool:
                 if candidates:
                     lease = self._lease(candidates[-1])
                     outcome = self._probe_auth(lease)
+                    if outcome == "success" and self.metrics.needs_paid_validation(
+                        self.provider_name, self.settings.max_extracted_without_success
+                    ):
+                        outcome = self._probe_listing(lease)
+                        if outcome == "success" and self.auth_block_path.read_bytes() == body:
+                            # Already under the pool lock; report_success would re-enter it.
+                            self.metrics.record_success(
+                                self.provider_name, lease.proxy_url, source="recovery_probe",
+                            )
             except Exception as exc:
-                if "extraction budget exhausted" in str(exc):
-                    outcome = "budget_exhausted"
+                outcome = ("budget_exhausted" if "extraction budget exhausted" in str(exc)
+                           else "extraction_error")
             if outcome == "success":
                 if self.auth_block_path.read_bytes() != body:
                     outcome = "marker_changed"
@@ -476,6 +489,32 @@ class KuaidailiProxyPool:
                 proxy_url=lease.proxy_url if lease else None,
             )
             return outcome == "success"
+
+    @staticmethod
+    def _probe_listing(lease: ProxyLease) -> str:
+        from curl_cffi import requests as curl_requests
+        from alphapulse.sources.guba.parser import parse_article_list
+
+        try:
+            with curl_requests.Session(trust_env=False) as session:
+                response = session.get(
+                    "https://guba.eastmoney.com/list,600519.html",
+                    proxy=lease.proxy_url, timeout=15, impersonate="chrome",
+                    allow_redirects=False,
+                )
+            if response.status_code == 407:
+                return "auth_407"
+            if response.status_code != 200:
+                return "http_error"
+            listing = parse_article_list(response.text)
+            if listing and listing.entries and (
+                str(listing.bar_code) == "600519"
+                or any(str(entry.stockbar_code) == "600519" for entry in listing.entries)
+            ):
+                return "success"
+            return "http_error"
+        except Exception as exc:
+            return "auth_407" if KuaidailiProxyPool._is_proxy_auth_failure(str(exc)) else "transport_error"
 
     @staticmethod
     def _probe_auth(lease: ProxyLease) -> str:
@@ -544,13 +583,14 @@ class KuaidailiProxyPool:
         elif count != 1 or allocation != "auth_probe" or source != "auth_probe":
             raise ValueError("Authentication recovery permits one proxy only")
         requested_count = self.settings.batch_size if count is None else count
-        self.metrics.reserve_extraction(
+        requested_count = self.metrics.reserve_extraction(
             self.provider_name,
             requested_count,
             max_per_hour=self.settings.max_extracted_per_hour,
             max_per_day=self.settings.max_extracted_per_day,
             max_without_success=self.settings.max_extracted_without_success,
             source=source,
+            allow_recovery=auth_probe or not self._available(time.monotonic(), source),
         )
         try:
             api_url = self.settings.api_url_file.read_text(encoding="utf-8").strip()
@@ -586,8 +626,7 @@ class KuaidailiProxyPool:
             ) as response:
                 payload = response.read().decode("utf-8", errors="replace")
             extracted = self._parse_extracted_proxies(payload)
-            if auth_probe:
-                extracted = extracted[:1]
+            extracted = extracted[:requested_count]
             if not extracted:
                 raise RuntimeError("Kuaidaili API returned no proxy addresses")
         except Exception as exc:

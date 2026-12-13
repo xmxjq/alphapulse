@@ -77,6 +77,32 @@ def test_only_paid_success_resets_no_success_count(tmp_path):
     reserve(store, 2, unsuccessful=2)
 
 
+def test_recovery_single_slot_shared_across_crashes_and_sources(tmp_path, clock):
+    path = tmp_path / "metrics.db"
+    reserve(ProxyMetricsStore(path), 10)
+
+    def claim(source):
+        try:
+            return ProxyMetricsStore(path).reserve_extraction(
+                "kuaidaili", 5, max_per_hour=60, max_per_day=12, max_without_success=10,
+                source=source, allow_recovery=True,
+            )
+        except RuntimeError as exc:
+            assert "no-success" in str(exc) or "daily" in str(exc)
+            return 0
+
+    clock.value += timedelta(hours=6) - timedelta(seconds=1)
+    assert not claim("guba")
+    clock.value += timedelta(seconds=1)
+    with ThreadPoolExecutor(max_workers=8) as threads:
+        assert sum(threads.map(claim, ["auth_probe", "guba"] * 4)) == 1
+    assert not claim("tgb")
+    clock.value += timedelta(hours=6)
+    assert claim("jiuyan") == 1
+    clock.value += timedelta(hours=6)
+    assert not claim("auth_probe")
+
+
 def test_concurrent_independent_stores_cannot_overspend(tmp_path):
     path = tmp_path / "metrics.db"
     stores = [ProxyMetricsStore(path) for _ in range(8)]

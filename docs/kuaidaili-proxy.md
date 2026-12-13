@@ -80,10 +80,11 @@ shared slot before network access, so parallel sources and restarts cannot
 multiply attempts. Each probe reuses a valid, unbenched cached route or requests
 exactly one paid IP, then issues one HTTPS HEAD to `https://www.baidu.com/`
 with a 10-second timeout, TLS verification, no redirects and no direct fallback.
-Only a 2xx/3xx response releases the hold; its marker is archived without
-overwriting. Failures retain the hold and back off. All extraction budgets
-still apply, and a neutral probe never resets the no-success crawl budget.
-If that budget is exhausted, automatic probes cannot purchase another IP.
+Only a 2xx/3xx response can release the hold. If the no-success limit has
+been reached (including by this probe), the same proxy must also return a
+200 Guba listing for 600519 with parseable posts from that board. A neutral
+HEAD alone never resets the no-success counter. The marker is archived on
+success; failures retain the hold and back off.
 
 Manual or malformed holds never auto-release. After independently verifying
 the provider account and the worker's public-IP whitelist, operators may stop
@@ -110,16 +111,20 @@ atomic across sources, pool instances and processes, and survive restarts.
 Accounting starts when this protection is deployed; historical `batch_fetched`
 events are not retroactively charged to the new reservation ledger.
 
-After ten reserved IPs without any successful paid request, further extraction
-stops until a paid request succeeds. Cached valid IPs may still be used, but
+After ten reserved IPs without any successful paid request, ordinary batches
+stop. Cached valid IPs may still be used, but
 the HTTP 407 circuit blocks normal cached leases and extractions; only the
 bounded half-open probe above may run. Self-hosted agent successes do not reset
 the paid no-success counter. Hourly and daily
 limits expire naturally; restarting the crawler does not reset any budget.
-If authentication has been repaired while the no-success limit is exhausted,
-keep the persistent hold in place and use a separately bounded, single-IP
-recovery probe. Record success only after validating the response. Do not clear
-the reservation ledger to resume, or automatically change the provider whitelist.
+After six hours without another reservation, a due 407 probe or, when
+there is no hold, an actual job without a usable route may reserve **one IP**.
+This is shared across the provider, even across restarts and source changes.
+The SQLite reservation (`detail_json.recovery=true`) starts another six-hour
+cooldown before network I/O, including on timeout or crash. A continuing
+failure therefore costs at most four additional IPs per rolling 24 hours.
+Hourly and daily limits still apply. Only a successful paid request resets the
+streak. No ledger clearing or whitelist change is required.
 
 A failure to acquire a proxy at all (Kuaidaili GetDPS API error, or an empty
 pool) is retried within the same request up to `sources.guba.max_retries` /

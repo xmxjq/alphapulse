@@ -152,6 +152,22 @@ class ProxyMetricsStore:
                 detail={"attempt": attempt},
             )
 
+    @staticmethod
+    def _unconfirmed(conn: sqlite3.Connection, provider: str) -> sqlite3.Row:
+        return conn.execute(
+            """
+            SELECT COALESCE(SUM(count), 0) AS total, MAX(occurred_at) AS latest
+            FROM proxy_events
+            WHERE provider = ? AND event_type = 'extraction_reserved'
+              AND id > (SELECT COALESCE(MAX(id), 0) FROM proxy_events
+                        WHERE provider = ? AND event_type = 'request_success')
+            """, (provider, provider),
+        ).fetchone()
+
+    def needs_paid_validation(self, provider: str, limit: int) -> bool:
+        with self.connection() as conn:
+            return self._unconfirmed(conn, provider)["total"] >= limit
+
     def reserve_extraction(
         self,
         provider: str,
@@ -161,7 +177,8 @@ class ProxyMetricsStore:
         max_per_day: int,
         max_without_success: int,
         source: str | None = None,
-    ) -> None:
+        allow_recovery: bool = False,
+    ) -> int:
         if count < 1 or min(max_per_hour, max_per_day, max_without_success) < 1:
             raise ValueError("Paid proxy extraction limits must be positive")
         now = datetime.now(UTC)
@@ -179,30 +196,28 @@ class ProxyMetricsStore:
                 ((now - timedelta(hours=1)).isoformat(), provider,
                  (now - timedelta(days=1)).isoformat()),
             ).fetchone()
-            last_success = conn.execute(
-                """
-                SELECT COALESCE(MAX(id), 0) FROM proxy_events
-                WHERE provider = ? AND event_type = 'request_success'
-                """,
-                (provider,),
-            ).fetchone()[0]
-            unsuccessful = conn.execute(
-                """
-                SELECT COALESCE(SUM(count), 0) FROM proxy_events
-                WHERE provider = ? AND event_type = 'extraction_reserved' AND id > ?
-                """,
-                (provider, last_success),
-            ).fetchone()[0]
+            pending = self._unconfirmed(conn, provider)
+            recovery = pending["total"] >= max_without_success
+            if allow_recovery and recovery:
+                # The reservation itself persists the cooldown even on timeout
+                # or process death. A new 407 marker cannot restart the clock.
+                if datetime.fromisoformat(pending["latest"]) > now - timedelta(hours=6):
+                    raise RuntimeError("Paid proxy no-success extraction budget exhausted")
+                count = 1
+            elif pending["total"] + count > max_without_success:
+                if not allow_recovery:
+                    raise RuntimeError("Paid proxy no-success extraction budget exhausted")
+                count = max_without_success - pending["total"]
             if usage["hourly"] + count > max_per_hour:
                 raise RuntimeError("Paid proxy hourly extraction budget exhausted")
             if usage["daily"] + count > max_per_day:
                 raise RuntimeError("Paid proxy daily extraction budget exhausted")
-            if unsuccessful + count > max_without_success:
-                raise RuntimeError("Paid proxy no-success extraction budget exhausted")
             self._insert_event(
                 conn, provider=provider, event_type="extraction_reserved",
                 occurred_at=now.isoformat(), count=count, source=source,
+                detail={"recovery": True} if recovery else {},
             )
+            return count
 
     def record_batch(
         self,

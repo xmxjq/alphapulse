@@ -319,3 +319,64 @@ def test_api_failure_keeps_hold_and_respects_persisted_backoff(paid_pool, monkey
     assert row["attempts"] == 1 and row["last_outcome"] == "extraction_error"
     assert not KuaidailiProxyPool(pool.settings).maybe_recover_auth()
     assert calls == [1]
+
+
+@pytest.mark.parametrize("status,text,ok", [
+    (200, 'var article_list={"bar_code":"600519","re":[{"post_id":1}]};', True),
+    (200, "captcha article_list 600519", False), (407, "", False),
+])
+def test_exhausted_hold_needs_real_listing_on_same_route(paid_pool, monkeypatch, status, text, ok):
+    pool, calls = paid_pool
+    open_due_hold(pool)
+    pool.settings.max_extracted_without_success = 2
+    with pool.metrics.connection() as c:
+        c.execute("UPDATE proxy_events SET occurred_at=? WHERE event_type='extraction_reserved'",
+                  ((datetime.now(UTC) - timedelta(hours=7)).isoformat(),))
+    routes = []
+    monkeypatch.setattr(pool, "_probe_auth", lambda lease: routes.append(lease.proxy_url) or "success")
+
+    def listing(self, url, **kwargs):
+        assert kwargs["proxy"] == routes[0] and not kwargs["allow_redirects"]
+        return type("Listing", (), {"status_code": status, "text": text})()
+
+    monkeypatch.setattr("curl_cffi.requests.Session.get", listing)
+    assert pool.maybe_recover_auth() is ok
+    assert pool.is_auth_blocked() is not ok
+    assert calls == [1, 1]
+    assert pool.metrics.needs_paid_validation("kuaidaili", 2) is not ok
+    with pool.metrics.connection() as c:
+        assert c.execute("SELECT SUM(count) FROM proxy_events WHERE event_type='extraction_reserved'").fetchone()[0] == 3
+    if ok:
+        assert KuaidailiProxyPool(pool.settings).acquire("jiuyan")
+
+
+def test_last_regular_ip_cannot_release_on_head_alone(paid_pool, monkeypatch):
+    pool, _ = paid_pool
+    open_due_hold(pool)
+    pool.settings.max_extracted_without_success = 3
+    monkeypatch.setattr(pool, "_probe_auth", lambda _: "success")
+    monkeypatch.setattr(pool, "_probe_listing", lambda _: "transport_error")
+    assert not pool.maybe_recover_auth()
+    assert pool.is_auth_blocked()
+
+
+def test_exhausted_pool_without_hold_retries_one_real_job(paid_pool, monkeypatch):
+    pool, calls = paid_pool
+    pool.settings.max_extracted_without_success = 2
+    pool.settings.low_watermark = 1
+    pool.settings.adaptive_batching = False
+    pool.acquire("jiuyan")
+    with pool.metrics.connection() as c:
+        c.execute("UPDATE proxy_events SET occurred_at=? WHERE event_type='extraction_reserved'",
+                  ((datetime.now(UTC) - timedelta(hours=7)).isoformat(),))
+    restarted = KuaidailiProxyPool(pool.settings)
+    urls = []
+    monkeypatch.setattr("alphapulse.sources.fetching.request.urlopen",
+                        lambda url, **kw: urls.append(url) or Response())
+    lease = restarted.acquire("jiuyan")
+    assert lease and restarted.acquire("guba") == lease
+    assert len(urls) == 1 and "num=1" in urls[0]
+    with pytest.raises(RuntimeError, match="no-success"):
+        KuaidailiProxyPool(pool.settings).acquire("guba")
+    restarted.report_success(lease, "jiuyan")
+    assert not restarted.metrics.needs_paid_validation("kuaidaili", 2)
