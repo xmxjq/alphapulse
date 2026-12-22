@@ -133,6 +133,7 @@ class AlphaPulseService:
     seed_discovery: SeedDiscoveryManager | None = None
     seed_discovery_lock: Lock = field(default_factory=Lock)
     raw_store_prune_lock: Lock = field(default_factory=Lock)
+    _jiuyan_timeouts: dict[str, tuple[int, float]] = field(default_factory=dict, init=False)
 
     def __post_init__(self) -> None:
         if self.state is None:
@@ -685,10 +686,12 @@ class AlphaPulseService:
                     )
             elif outcome.status_code is None:
                 self.state.release_url_claim(str(task.url))
+                self._track_jiuyan_timeout(task, outcome)
                 if self._paid_proxy_auth_blocked(adapter):
                     self.state.upsert_pending_tasks([task])
             else:
                 if task.source == "jiuyan" and task.kind == "fetch_post":
+                    self._jiuyan_timeouts.pop(task.dedupe_key, None)
                     self.state.clear_task_failures(task.dedupe_key)
                 self.state.mark_url_fetched(str(task.url), outcome.status_code)
                 self.state.delete_pending_task(task.dedupe_key)
@@ -1069,7 +1072,9 @@ class AlphaPulseService:
                         )
                     elif outcome.status_code is None:
                         self.state.release_url_claim(str(task.url))
+                        self._track_jiuyan_timeout(task, outcome)
                     else:
+                        self._jiuyan_timeouts.pop(task.dedupe_key, None)
                         self.state.clear_task_failures(task.dedupe_key)
                         self.state.mark_url_fetched(
                             str(task.url),
@@ -1468,6 +1473,18 @@ class AlphaPulseService:
         end_local = start_local + timedelta(days=1)
         return int(start_local.timestamp()), int(end_local.timestamp())
 
+    def _track_jiuyan_timeout(self, task: CrawlTask, outcome: FetchOutcome) -> None:
+        if task.source != "jiuyan" or task.kind != "fetch_post":
+            return
+        if not any("timed out" in e.lower() or "timeout" in e.lower() for e in outcome.errors):
+            return
+        key = task.dedupe_key
+        attempts = min(6, self._jiuyan_timeouts.pop(key, (0, 0))[0] + 1)
+        if len(self._jiuyan_timeouts) >= 4096:
+            self._jiuyan_timeouts.pop(next(iter(self._jiuyan_timeouts)))
+        delay = min(3600, 300 * 2 ** (attempts - 2)) if attempts >= 2 else 0
+        self._jiuyan_timeouts[key] = attempts, time.monotonic() + delay
+
     def _discard_task(
         self,
         task: CrawlTask,
@@ -1477,6 +1494,11 @@ class AlphaPulseService:
     ) -> bool:
         assert self.state is not None
         reason: str | None = None
+        if check_failure_state and task.source == "jiuyan" and task.kind == "fetch_post":
+            if self._jiuyan_timeouts.get(task.dedupe_key, (0, 0))[1] > time.monotonic():
+                self.state.upsert_pending_tasks([task])
+                stats.skipped_tasks += 1
+                return True
         if (
             task.source == "guba"
             and task.kind in {"fetch_post", "refresh_comments"}
@@ -1583,6 +1605,9 @@ class AlphaPulseService:
     def _paid_proxy_auth_blocked(adapter: SourceAdapter) -> bool:
         client = getattr(adapter, "client", None)
         provider = getattr(client, "proxy_provider", None)
+        defer = getattr(provider, "should_defer_paid", None)
+        if callable(defer):
+            return bool(defer())
         check = getattr(provider, "is_auth_blocked", None)
         return bool(check()) if callable(check) else False
 

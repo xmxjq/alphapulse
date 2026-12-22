@@ -56,6 +56,23 @@ def test_auth_failure_blocks_all_sources_and_extraction(paid_pool, reason):
     assert json.loads(pool.auth_block_path.read_text())['reason'] == 'proxy_auth_407'
 
 
+def test_cooldown_defers_only_sources_without_cached_routes(paid_pool):
+    pool, calls = paid_pool
+    pool.settings.adaptive_batching = True
+    pool._expansion_retry_at = time.monotonic() + 30
+    provider = pool.provider("jiuyan")
+    assert provider.should_defer_paid() and not provider.is_auth_blocked()
+    pool._expansion_retry_at = 0
+    assert not provider.should_defer_paid()
+    provider.acquire()
+    pool._expansion_retry_at = time.monotonic() + 30
+    for url in pool._urls:
+        pool._benched_until[url, "jiuyan"] = time.monotonic() + 60
+    assert provider.should_defer_paid()
+    assert not pool.provider("tgb").should_defer_paid()
+    assert calls == [1]
+
+
 def test_marker_blocks_new_pool_after_restart(paid_pool):
     pool, calls = paid_pool
     lease = pool.acquire("guba")

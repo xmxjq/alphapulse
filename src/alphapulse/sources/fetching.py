@@ -888,6 +888,18 @@ class KuaidailiProxyProvider:
     def is_auth_blocked(self) -> bool:
         return self.pool.is_auth_blocked()
 
+    def should_defer_paid(self) -> bool:
+        pool = self.pool
+        if not pool.settings.adaptive_batching or time.monotonic() >= pool._expansion_retry_at:
+            return pool.is_auth_blocked()
+        with pool._lock:
+            now = time.monotonic()
+            return pool.is_auth_blocked() or (
+                pool.settings.adaptive_batching
+                and now < pool._expansion_retry_at
+                and not pool._available(now, self.source)
+            )
+
     def maybe_recover_auth(self) -> bool:
         return self.pool.maybe_recover_auth()
 

@@ -706,6 +706,27 @@ class CaptchaJiuyanAdapter:
         raise AssertionError("not used")
 
 
+def test_jiuyan_timeout_backoff_keeps_pending_and_recovers(tmp_path):
+    settings = Settings()
+    settings.crawl.state_path = tmp_path / "state.db"
+    adapter = CaptchaJiuyanAdapter()
+    service = AlphaPulseService(settings, store=FakeStore(), sources={"jiuyan": adapter},
+                                seed_discovery=StaticSeedDiscovery())
+    task = CrawlTask(source="jiuyan", kind="fetch_post", url="https://example.org/a/1",
+                     seed_name="parallel-test")
+    service.state.upsert_pending_tasks([task])
+    adapter.fetch_item_with_transport = lambda *_: FetchOutcome(
+        status_code=None, errors=["Fetch failed: timed out"])
+    assert service.run_cycle().errors == 1
+    assert service.run_cycle().errors == 1
+    assert service.run_cycle().pages_fetched == 0
+    assert len(service.state.load_pending_tasks()) == 1
+    service._jiuyan_timeouts[task.dedupe_key] = (2, 0)
+    adapter.fetch_item_with_transport = lambda *_: FetchOutcome(status_code=200)
+    assert service.run_cycle().pages_fetched == 1
+    assert not service._jiuyan_timeouts and not service.state.load_pending_tasks()
+
+
 def test_jiuyan_captcha_detail_is_abandoned_after_three_attempts(tmp_path: Path) -> None:
     settings = Settings()
     settings.crawl.state_path = tmp_path / "state.db"

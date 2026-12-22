@@ -37,8 +37,23 @@ def classify_block(status_code: int, text: str) -> str | None:
         return "http_429"
     if status_code >= 500:
         return "http_5xx"
-    lowered = text.lower()
-    if "captcha" in lowered or "验证码" in text:
+    # Successful lists and articles contain arbitrary user text. Only inspect
+    # the envelope for challenges when the expected business payload exists.
+    if "captcha" in text.lower() or "验证码" in text:
+        try:
+            payload = json.loads(text)
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict) and str(payload.get("errCode")) == "0":
+            data = payload.get("data")
+            if isinstance(data, dict) and (
+                isinstance(data.get("result"), list) or data.get("article_id")
+            ):
+                envelope = json.dumps(
+                    {k: v for k, v in payload.items() if k != "data"}, ensure_ascii=False
+                )
+                if "captcha" not in envelope.lower() and "验证码" not in envelope:
+                    return None
         return "captcha"
     if '"errCode":"1"' in text and "登录" in text:
         return "login"

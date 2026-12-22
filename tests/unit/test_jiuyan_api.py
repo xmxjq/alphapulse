@@ -4,7 +4,23 @@ import hashlib
 
 from alphapulse.runtime.agent_pool import RemoteFetchResponse
 from alphapulse.runtime.config import CrawlSettings, JiuyanSettings
-from alphapulse.sources.jiuyan.api import JiuyanClient, JiuyanHttpResult
+from alphapulse.sources.jiuyan.api import JiuyanClient, JiuyanHttpResult, classify_block
+
+
+def test_successful_business_data_is_not_a_challenge():
+    for text in (
+        '{"errCode":"0","data":{"result":[{"title":"验证码"}]}}',
+        '{"errCode":0,"data":{"article_id":"123","content":"CAPTCHA"}}',
+    ):
+        assert classify_block(200, text) is None
+        assert classify_block(429, text) == "http_429"
+    for text in (
+        "captcha",
+        '{"errCode":"9","msg":"验证码","data":{"result":[]}}',
+        '{"errCode":"0","msg":"验证码","data":{"result":[]}}',
+        '{"errCode":"0","data":{"captcha":true}}',
+    ):
+        assert classify_block(200, text) == "captcha"
 
 
 class FakeOutcomeStore:
