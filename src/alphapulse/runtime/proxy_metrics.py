@@ -178,6 +178,7 @@ class ProxyMetricsStore:
         max_without_success: int,
         source: str | None = None,
         allow_recovery: bool = False,
+        allocation: str = "configured",
     ) -> int:
         if count < 1 or min(max_per_hour, max_per_day, max_without_success) < 1:
             raise ValueError("Paid proxy extraction limits must be positive")
@@ -196,6 +197,15 @@ class ProxyMetricsStore:
                 ((now - timedelta(hours=1)).isoformat(), provider,
                  (now - timedelta(days=1)).isoformat()),
             ).fetchone()
+            # Protect the last 10% of either rolling window for empty pools.
+            # Decide under the same write lock as the actual reservation.
+            if allocation in {"pressure", "recovery"} and any(
+                (usage[window] + count) * 10 > limit * 9
+                for window, limit in (("hourly", max_per_hour), ("daily", max_per_day))
+            ):
+                if allocation == "pressure":
+                    return 0  # Optional; keep using the cached route.
+                count = 1
             pending = self._unconfirmed(conn, provider)
             recovery = pending["total"] >= max_without_success
             if allow_recovery and recovery:

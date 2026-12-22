@@ -591,7 +591,12 @@ class KuaidailiProxyPool:
             max_without_success=self.settings.max_extracted_without_success,
             source=source,
             allow_recovery=auth_probe or not self._available(time.monotonic(), source),
+            allocation=allocation,
         )
+        if requested_count == 0:
+            # No purchase, not an extraction failure. Don't arm the shared
+            # cooldown: another source may already need a required refill.
+            return
         try:
             api_url = self.settings.api_url_file.read_text(encoding="utf-8").strip()
             if not api_url.startswith(("http://", "https://")):

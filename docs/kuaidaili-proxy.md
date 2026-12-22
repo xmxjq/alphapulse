@@ -229,6 +229,10 @@ trigger, not a throttle. Already-paid usable IPs are retained until expiry.
 
 An IP bench or an elevated recent failure ratio temporarily restores the normal
 batch size on the next required refill, without topping up healthy cached IPs.
+If a purchase would take either rolling window above 90%, optional expansion
+is skipped for that round and recovery refills shrink to one IP. This decision
+shares the reservation transaction. Required refills still obey both hard
+limits, the no-success guard and the authentication circuit.
 The failure guard uses up to 50 results, requires at least 20
 results and three failures, and triggers above 5% failures. The recovery period
 does not shorten source-scoped benches. Optional expansion errors retain a

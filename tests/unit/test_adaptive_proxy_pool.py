@@ -72,6 +72,36 @@ def test_pressure_adds_only_missing_capacity_without_throttling(tmp_path, monkey
     assert len(pool._urls) == 2
 
 
+@pytest.mark.parametrize("limit", ["max_extracted_per_day", "max_extracted_per_hour"])
+def test_budget_pressure_preserves_last_slot_for_required_refill(tmp_path, monkeypatch, limit):
+    pool, clock, calls, _ = pool_fixture(
+        tmp_path, monkeypatch, adaptive_request_limit_per_minute=1, **{limit: 2}
+    )
+    first = pool.acquire("guba")
+    assert pool.acquire("jiuyan").proxy_url == first.proxy_url
+    assert pool._expansion_retry_at == 0
+    assert calls == [1]
+    pool.report_bad(first, "HTTP 403", source="jiuyan")
+    second = pool.acquire("jiuyan")
+    assert second.proxy_url != first.proxy_url
+    assert calls == [1, 1]
+    clock[0] += 571
+    with pytest.raises(RuntimeError, match="extraction budget exhausted"):
+        pool.acquire("guba")
+    assert calls == [1, 1]
+
+
+def test_recovery_shrinks_before_daily_exhaustion(tmp_path, monkeypatch):
+    pool, clock, calls, _ = pool_fixture(tmp_path, monkeypatch, max_extracted_per_day=20)
+    pool.metrics.reserve_extraction(
+        "kuaidaili", 17, max_per_day=20, max_per_hour=60, max_without_success=100,
+    )
+    pool.settings.max_extracted_without_success = 100
+    pool._adaptive_fallback_until = clock[0] + 600
+    pool.acquire("jiuyan")
+    assert calls == [1]
+
+
 def test_usage_window_expires_without_unneeded_expansion(tmp_path, monkeypatch):
     pool, clock, calls, _ = pool_fixture(tmp_path, monkeypatch, adaptive_request_limit_per_minute=2)
     first = pool.acquire("guba")
